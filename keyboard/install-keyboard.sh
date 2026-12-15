@@ -46,8 +46,6 @@ elif command -v dnf >/dev/null 2>&1; then
     pkg_install dkms gcc make kernel-headers "kernel-devel-$(uname -r)"
 elif command -v pacman >/dev/null 2>&1; then
     pkg_install dkms base-devel linux-headers
-elif command -v zypper >/dev/null 2>&1; then
-    pkg_install dkms gcc make kernel-devel kernel-default-devel
 fi
 
 echo "== 2/6 checking Secure Boot =="

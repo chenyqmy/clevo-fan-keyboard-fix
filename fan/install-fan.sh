@@ -52,12 +52,7 @@ EOF
 fi
 
 echo "== 3/4 installing files =="
-# optional, for `sensors`; package name differs across distros
-if command -v apt-get >/dev/null 2>&1; then
-    pkg_install lm-sensors || true
-else
-    pkg_install lm_sensors || true
-fi
+pkg_install lm-sensors || true   # optional, for `sensors`
 install -m 0755 "$SRC_DIR/clevo_fan_ctl"        /usr/local/bin/clevo_fan_ctl
 install -m 0755 "$SRC_DIR/clevo_fan_control.py" /usr/local/bin/clevo_fan_control.py
 install -m 0644 "$SRC_DIR/clevo-fancontrol.service" /etc/systemd/system/clevo-fancontrol.service

@@ -37,20 +37,6 @@ Ubuntu 后遇到两个问题：
 `NH5x_7xRCx`）理论上直接适用。其他 Clevo 准系统贴牌机（Insyde BIOS、存在
 `CLV0001` 设备）也可尝试——安装脚本会按你本机实际 DMI 自动修改驱动白名单。
 
-## 发行版支持
-
-代码本身（内核模块、守护进程、工具）与发行版无关——驱动在本机 2026 年的
-7.0 内核上构建通过，用户态部分只需要 Python 3 和 systemd。发行版之间的差异
-只在软件包安装环节，安装脚本已做适配：
-
-| 状态 | 发行版 |
-|---|---|
-| ✅ 已验证 | Ubuntu 26.04（Debian 系表现应一致） |
-| 🟡 脚本已覆盖、未实测 | Fedora、Arch、openSUSE（apt/dnf/pacman/zypper 分支齐全） |
-| ❌ 脚本不覆盖 | 非 systemd 发行版（服务依赖 systemd）；NixOS/Gentoo 需手动配置（`make` 构建驱动后 `sudo make dkmsinstall` 或 `make install`，守护进程自行托管） |
-
-通用要求：dkms、gcc/make、当前内核的头文件；Secure Boot 关闭（或自行签名模块）。
-
 ## 快速安装
 
 ```bash
