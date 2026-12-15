@@ -30,7 +30,7 @@ ls /sys/class/hwmon/hwmon*/fan*_input 2>/dev/null || echo "no fan sensor (expect
 
 | 项目 | 要求 |
 |---|---|
-| 系统 | Linux（Debian/Ubuntu 最省事；其他发行版需自备 dkms/gcc/make/内核头文件） |
+| 系统 | 已在 **Ubuntu 26.04** 验证，Debian 系应一致；Fedora / Arch / openSUSE 安装脚本有对应分支但未实测；非 systemd 发行版不适用（服务依赖 systemd），NixOS/Gentoo 需手动构建配置 |
 | Secure Boot | **必须关闭**。内核模块未签名，开启时无法加载（BIOS 里关；确有需要签名加载见 §9 FAQ） |
 | 网络 | 安装时联网装依赖（dkms、build-essential、内核头文件、lm-sensors） |
 | 权限 | sudo |

@@ -42,6 +42,22 @@ barebone resellers (Insyde BIOS, `CLV0001` present) are worth a try: the
 installer patches the driver's DMI whitelist from your machine's live DMI
 strings automatically.
 
+## Distro support
+
+The code itself (kernel module, daemons, tools) is distro-independent Linux —
+the driver built fine on this machine's 2026-era 7.0 kernel, and the
+userspace parts only need Python 3 + systemd. What varies between distros is
+packaging, which the installers handle:
+
+| Status | Distributions |
+|---|---|
+| ✅ Verified | Ubuntu 26.04 (Debian family should behave the same) |
+| 🟡 Scripted, not verified | Fedora, Arch, openSUSE — the installers have apt/dnf/pacman/zypper branches |
+| ❌ Not covered by the scripts | Non-systemd distros (services need systemd); NixOS/Gentoo need manual setup (build the driver with `make`, `sudo make dkmsinstall` or plain `make install`, then run the daemons your own way) |
+
+Requirements everywhere: dkms, gcc/make, kernel headers for the running
+kernel, and Secure Boot off (or self-signed modules).
+
 ## Quick start
 
 ```bash
