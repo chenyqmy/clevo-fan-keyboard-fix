@@ -1,0 +1,13 @@
+[Unit]
+Description=Clevo/Hasee keyboard backlight Fn-key handler
+Documentation=https://github.com/chenyqmy/clevo-fan-keyboard-fix
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/kbd-bright-daemon.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

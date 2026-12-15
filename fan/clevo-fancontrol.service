@@ -1,0 +1,13 @@
+[Unit]
+Description=Clevo/Hasee fan control daemon (tuxedo_io, early fan curve)
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/clevo_fan_control.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

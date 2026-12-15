@@ -1,0 +1,296 @@
+# 使用说明（安装 / 调参 / 卸载 / 排错）
+
+> 适用机型：神舟战神 Z7-CT7NT 及同模具机型（Clevo NH5x_7xRCx 准系统：
+> Z7-CT7NA / Z7-CT5NA / Z7-CT7VT / Z7M-CT7NA 等）；其他带 `CLV0001` ACPI 设备的
+> Clevo 贴牌机可尝试。
+>
+> 在 Ubuntu 26.04 LTS（内核 7.0.0-48-generic）上验证通过，Debian 系发行版均应可用。
+
+---
+
+## 1. 先确认你的机器适用（可选，1 分钟）
+
+```bash
+# ① 主板型号应是 NH5x_7xRCx 系列（Clevo 准系统）
+cat /sys/class/dmi/id/board_name
+
+# ② 应能看到 Clevo 专用 ACPI 设备 CLV0001（背光和风扇的控制通道）
+ls /sys/devices/platform/ | grep CLV000
+
+# ③ 风扇问题机型：hwmon 里没有任何风扇（fan*_input/pwm*）
+grep -R . /sys/class/hwmon/*/name 2>/dev/null
+ls /sys/class/hwmon/hwmon*/fan*_input 2>/dev/null || echo "no fan sensor (expected on this EC)"
+```
+
+①② 满足即可用键盘修复；③ 成立则风扇修复对你有意义。
+
+---
+
+## 2. 安装前准备
+
+| 项目 | 要求 |
+|---|---|
+| 系统 | Linux（Debian/Ubuntu 最省事；其他发行版需自备 dkms/gcc/make/内核头文件） |
+| Secure Boot | **必须关闭**。内核模块未签名，开启时无法加载（BIOS 里关；确有需要签名加载见 §9 FAQ） |
+| 网络 | 安装时联网装依赖（dkms、build-essential、内核头文件、lm-sensors） |
+| 权限 | sudo |
+
+---
+
+## 3. 一键安装（推荐）
+
+```bash
+git clone https://github.com/chenyqmy/clevo-fan-keyboard-fix.git
+cd clevo-fan-keyboard-fix
+sudo bash install.sh
+```
+
+`install.sh` 依次做两件事（也可分开执行）：
+
+```bash
+sudo bash install.sh keyboard   # ① 键盘背光驱动 + Fn 亮度键
+sudo bash install.sh fan        # ② 风扇守护进程（依赖 ① 提供的 /dev/tuxedo_io）
+```
+
+装完即生效，**无需重启**（模块已加载、服务已启动）。
+
+keyboard 部分脚本实际执行的动作：
+
+1. 安装依赖 `dkms`、`build-essential`、`linux-headers-$(uname -r)`；
+2. 检测 Secure Boot（开启则警告并询问是否继续）；
+3. 读取本机 `/sys/class/dmi/id/{sys_vendor,board_vendor,chassis_vendor}`，
+   自动修改驱动 `tuxedo_keyboard.c` 的 DMI 白名单为你的机器（原版只认少数
+   厂商字符串，Hasee 不在其中）；
+4. `make` 构建 5 个内核模块（`clevo_acpi`、`clevo_wmi`、`tuxedo_keyboard`、
+   `tuxedo_io`、`uniwill_wmi`），通过 DKMS 安装（**升内核后自动重编**）；
+5. 写 `/etc/modules-load.d/tuxedo.conf`（开机自动加载 `tuxedo_keyboard` +
+   `clevo_acpi`）并立即 `modprobe`；
+6. 安装 `kbdcolor` 工具和 Fn 亮度键守护进程 `kbd-bright.service` 并启动。
+
+fan 部分脚本实际执行的动作：编译自包含的 `clevo_fan_ctl` 小工具 → 检查
+`/dev/tuxedo_io` 存在 → 安装守护进程与 systemd 服务并设为开机自启 →
+装 `lm-sensors`（可选）。
+
+---
+
+## 4. 键盘背光：日常使用
+
+### 4.1 命令行改色 / 亮度
+
+```bash
+LED=/sys/class/leds/rgb:kbd_backlight
+
+# 原生接口（注意：必须先开亮度再写颜色，驱动默认亮度为 0！）
+echo 255 | sudo tee $LED/brightness
+echo 255 136 0 | sudo tee $LED/multi_intensity   # R G B，各 0-255
+
+# 或者用 kbdcolor（自动处理亮度坑）
+sudo kbdcolor ff8800        # 颜色，6 位十六进制 RRGGBB
+sudo kbdcolor off           # 关灯
+sudo kbdcolor bright 128    # 仅调亮度
+```
+
+示例色：红 `ff0000` 绿 `00ff00` 蓝 `0000ff` 白 `ffffff` 橙 `ff8800` 蓝 `00a0ff`。
+
+### 4.2 Fn 快捷键
+
+| 物理键 | 行为 | 谁处理 |
+|---|---|---|
+| Fn + 颜色循环键 | 换色 | 内核驱动直接处理，开箱即用 |
+| Fn + 亮度 + / − | 增减亮度（步长 32） | `kbd-bright.service` 守护进程 |
+| Fn + 背光开关 | 亮/灭切换 | 同上 |
+
+> 为什么需要守护进程：驱动只把亮度键翻译成标准 `KEY_KBDILLUM*` 输入事件，
+> 交给桌面处理，而 GNOME/UPower 认不出新式命名的 `rgb:kbd_backlight`，
+> 事件无人接手。守护进程直接监听输入设备并写 LED 亮度。
+
+调整步长：`sudo systemctl edit kbd-bright.service` 加一行
+`Environment=KBD_STEP=16`（默认 32）。
+
+### 4.3 开机默认灯光模式
+
+```bash
+echo "options tuxedo_keyboard kbd_backlight_mode=1" | sudo tee /etc/modprobe.d/tuxedo_keyboard.conf
+sudo reboot   # 模块参数，重启生效
+```
+
+| 值 | 模式 |
+|---|---|
+| 0 | CUSTOM（静态颜色，**默认**） |
+| 1 | BREATHE（呼吸） |
+| 2 | CYCLE（循环） |
+| 3 | DANCE |
+| 4 | FLASH |
+| 5 | RANDOM_COLOR |
+| 6 | TEMPO |
+| 7 | WAVE（波浪） |
+
+⚠️ 本版驱动**没有 `color=` 参数**（网上旧教程的
+`options tuxedo_keyboard color=WHITE` 会被内核忽略）。
+
+### 4.4 开机固定某个颜色（可选）
+
+驱动每次加载会把静态颜色重置为白色。想开机就是橙色，加一个 oneshot 服务：
+
+```bash
+sudo tee /etc/systemd/system/kbd-color.service >/dev/null <<'EOF'
+[Unit]
+Description=Set keyboard backlight color at boot
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/kbdcolor ff8800
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload && sudo systemctl enable kbd-color.service
+```
+
+---
+
+## 5. 风扇：日常使用与调参
+
+### 5.1 工作方式
+
+守护进程 `clevo-fancontrol.service`（root）每 5 秒：
+
+1. 通过 `/dev/tuxedo_io` 读 EC 的 CPU / GPU 温度，加上 `coretemp` 封装温度；
+2. 取最大值查曲线得到目标占空比（0–255），双风扇设同一值；
+3. **升速立即、降速每轮最多降 20**（避免临界温度附近风扇忽响忽停）；
+4. 连续 2 次读数/写入失败 → 两路风扇**全速兜底**并记日志；
+5. 服务停止时向 EC 发"恢复自动"命令（掩码 `0x0F`），风扇交还 EC。
+
+### 5.2 默认风扇曲线
+
+| 温度 °C | ≤45 | 50 | 55 | 60 | 65 | 70 | 75 | 80 | 85 | 90 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 占空比 | 76 (30%) | 84 | 96 | 115 | 140 | 165 | 190 | 215 | 235 | 255 (100%) |
+
+调参：编辑 `/usr/local/bin/clevo_fan_control.py` 里的 `CURVE` 后重启服务：
+
+```bash
+sudo nano /usr/local/bin/clevo_fan_control.py
+sudo systemctl restart clevo-fancontrol
+journalctl -u clevo-fancontrol -f     # 观察是否按新曲线动作
+```
+
+两条原则：**最低点不要低于 76**（EC 空载档，再低风扇可能停转）；**90°C 必须是
+255**。长时间重载仍超 85°C 就把 70–85 段整体上调，或考虑清灰换硅脂。
+
+### 5.3 常用命令
+
+```bash
+systemctl status clevo-fancontrol       # 状态（active=守护中）
+systemctl is-enabled clevo-fancontrol   # enabled=开机自启
+journalctl -u clevo-fancontrol -f       # 实时日志（温度+占空比）
+sensors                                 # 温度总览（无风扇 RPM 栏位，属 EC 设计）
+sudo clevo_fan_ctl info                 # 手动读 EC：FANINFO1/2 的 byte0=占空比，byte2=CPU/GPU 温度
+
+# 应急手动控制（平时由守护进程负责）
+sudo clevo_fan_ctl set 0xFFFFFF         # 三路风扇全速
+sudo clevo_fan_ctl autox 0x0F           # 恢复 EC 自动（全部风扇）
+# ⚠️ 不要用 auto（参数 0）——在这代 BIOS 上是空操作
+```
+
+停止服务（`sudo systemctl stop clevo-fancontrol`）会自动恢复 EC 自动模式；
+若进程被 SIGKILL 强杀则不会恢复，重启电脑后 EC 会自行恢复。
+
+---
+
+## 6. 安装后验证清单
+
+```bash
+# 键盘
+lsmod | grep -E 'clevo_acpi|tuxedo_keyboard'          # 两个模块都在
+ls /sys/class/leds/ | grep kbd                        # rgb:kbd_backlight 存在
+sudo kbdcolor ff8800                                  # 变橙色
+
+# 风扇
+systemctl is-active clevo-fancontrol                  # active
+ls -l /dev/tuxedo_io                                  # 设备存在
+sudo clevo_fan_ctl info                               # byte0 占空比随负载变化
+# 满载测试：跑一会儿压测软件，听风扇升速、看日志占空比爬升
+```
+
+---
+
+## 7. 卸载与回滚
+
+```bash
+# —— 风扇部分 ——
+sudo systemctl stop clevo-fancontrol        # 停止时自动恢复 EC 自动
+sudo systemctl disable clevo-fancontrol
+sudo rm -f /etc/systemd/system/clevo-fancontrol.service \
+           /usr/local/bin/clevo_fan_control.py \
+           /usr/local/bin/clevo_fan_ctl
+sudo systemctl daemon-reload
+# lm-sensors 可保留；/etc/modules-load.d/tuxedo.conf 里的 tuxedo_io 行可手动删
+
+# —— 键盘部分 ——
+sudo systemctl disable --now kbd-bright.service
+sudo rm -f /usr/local/bin/kbd-bright-daemon.py /usr/local/bin/kbdcolor \
+           /etc/systemd/system/kbd-bright.service /etc/systemd/system/kbd-color.service
+sudo rm -f /etc/modprobe.d/tuxedo_keyboard.conf
+cd keyboard/tuxedo-keyboard
+sudo make dkmsremove                        # 卸载 DKMS 模块
+sudo rm -f /etc/modules-load.d/tuxedo.conf
+sudo reboot                                  # 回到原生状态（背光失控、EC 管风扇）
+```
+
+---
+
+## 8. 故障排查
+
+| 现象 | 处理 |
+|---|---|
+| 安装时报 `/dev/tuxedo_io not found` | 键盘部分没装或没加载成功。先装 keyboard 部分：`sudo bash install.sh keyboard`；仍不行看下一条 |
+| 模块加载失败 / 无 LED 接口 | ① Secure Boot 没关（`mokutil --sb-state`）② 内核头文件没装（`sudo apt install linux-headers-$(uname -r)`）③ 手动试 `sudo modprobe clevo_acpi` 看报错（`dmesg \| tail`） |
+| 升级内核后背光失效 | DKMS 应自动重编；异常时 `dkms status`、`sudo dkms autoinstall`，或重跑 `sudo bash install.sh keyboard` |
+| 模块已加载但写了颜色不亮 | 亮度默认是 0：`echo 255 \| sudo tee /sys/class/leds/rgb:kbd_backlight/brightness`，或直接 `sudo kbdcolor 颜色`（自动开亮度） |
+| Fn 亮度键没反应 | `systemctl status kbd-bright.service` 应为 active；`journalctl -u kbd-bright -f` 应随按键打印亮度变化 |
+| 风扇服务没起来 | `systemctl status clevo-fancontrol` + `journalctl -u clevo-fancontrol -n 50`；确认 `/dev/tuxedo_io` 存在（不存在时守护进程会连续报错并全速兜底） |
+| 手动 `clevo_fan_ctl` 报 Permission denied | 该设备 root-only，加 `sudo` 运行即可 |
+| 温度仍高、风扇已全速 | 物理保养：清灰、换硅脂、垫高后部；再检查是否有别的程序同时在写风扇 |
+| 想恢复 EC 自动 | `sudo systemctl stop clevo-fancontrol`（自动交还），或手动 `sudo clevo_fan_ctl autox 0x0F` |
+
+---
+
+## 9. FAQ
+
+**Q: Secure Boot 能开着用吗？**
+模块未签名加载不了。两条路：BIOS 里关掉 Secure Boot（最简单）；或自建 MOK
+证书给模块签名（搜索"dkms secure boot mok sign"，步骤较繁琐，本文不展开）。
+
+**Q: `git clone` 报 GnuTLS / TLS 连接错误？**
+网络问题。配置代理（`git config --global http.proxy ...`）或直接从 release
+页面下载 zip 解压使用——本仓库自带驱动源码，装驱动不需要再 clone 别的仓库。
+
+**Q: 用 `sudo ./脚本` 时报 `cd: /root/...` 没有目录？**
+`sudo` 下 `~` 是 `/root` 不是你的家目录。本仓库的安装脚本全部用脚本自身路径
+定位，不受影响；自己改脚本时注意这个坑。
+
+**Q: 风扇转速（RPM）在哪里看？**
+看不到。这代 Clevo BIOS 不通过任何接口上报转速，`sensors`、`nvidia-smi`
+都没有风扇栏位。判断风扇状态只能看占空比（`sudo clevo_fan_ctl info`）+
+温度变化 + 实际声音。
+
+**Q: 颜色红蓝反了？**
+固件内部是 BRG 字节序，驱动已做转换，用 `kbdcolor`/`multi_intensity` 写 RGB
+即可；只有直接裸调 ACPI `_DSM 0x67` 时才要记得蓝色在高字节（见
+docs/keyboard-notes.md 附录）。
+
+**Q: 三区 RGB / 逐键 RGB 的机型能用吗？**
+驱动本身支持三区（`multi_index` 会有多组通道）和纯白机型，但本仓库只在单区
+RGB（背光类型字节 `0x06`）的 NH5x 机器上验证过。其他类型自行参考
+docs/keyboard-notes.md 的 ACPI 码表。
+
+**Q: Windows 下有影响吗？**
+本仓库只动 Linux 侧（内核模块 + systemd 服务 + /usr/local 下的几个文件），
+不写 BIOS/EC 固件，对 Windows 系统无任何影响。
+
+---
+
+*更多原理与排查细节：[fan-fix-notes.md](fan-fix-notes.md)（风扇根因分析、EC 接口速查）、
+[keyboard-notes.md](keyboard-notes.md)（键盘 ACPI 码表、完整踩坑记录）。*

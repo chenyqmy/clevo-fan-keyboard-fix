@@ -1,0 +1,53 @@
+#!/bin/bash
+# kbdcolor - set the Clevo/Hasee RGB keyboard backlight color.
+#
+# Usage:
+#   sudo ./kbdcolor RRGGBB     e.g.  sudo ./kbdcolor ff8800
+#   sudo ./kbdcolor off        turn the backlight off
+#   sudo ./kbdcolor bright N   set overall brightness (0-255)
+#
+# Requires the clevo-keyboard / tuxedo_keyboard driver to be installed,
+# which creates /sys/class/leds/rgb:kbd_backlight/.
+
+LED="${LED:-/sys/class/leds/rgb:kbd_backlight}"
+INT="$LED/multi_intensity"
+
+if [ ! -e "$INT" ]; then
+    echo "error: $INT not found." >&2
+    echo "Is the keyboard driver installed? Check: ls /sys/class/leds/ | grep kbd_backlight" >&2
+    exit 1
+fi
+
+case "$1" in
+    ""|-h|--help|help)
+        echo "usage: $0 RRGGBB | off | bright N" >&2
+        exit 1
+        ;;
+    off)
+        echo 0 0 0 > "$INT"
+        echo "backlight off"
+        ;;
+    bright)
+        if [ -z "$2" ]; then echo "usage: $0 bright N" >&2; exit 1; fi
+        echo "$2" > "$LED/brightness"
+        echo "brightness = $2"
+        ;;
+    *)
+        hex="${1#0x}"
+        if ! printf '%s' "$hex" | grep -Eq '^[0-9a-fA-F]{6}$'; then
+            echo "error: expected a 6-digit hex color like ff8800" >&2
+            exit 1
+        fi
+        r=$((16#${hex:0:2}))
+        g=$((16#${hex:2:2}))
+        b=$((16#${hex:4:2}))
+        # The kernel paints the color using the *current* brightness, which
+        # defaults to 0 (dark). Turn the backlight on first if it is off.
+        cur=$(cat "$LED/brightness" 2>/dev/null)
+        if [ "${cur:-0}" -eq 0 ]; then
+            echo 255 > "$LED/brightness"
+        fi
+        echo "$r $g $b" > "$INT"
+        echo "color set to R=$r G=$g B=$b (brightness ${cur:-0} -> $(cat "$LED/brightness"))"
+        ;;
+esac
