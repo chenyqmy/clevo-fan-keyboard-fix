@@ -66,15 +66,20 @@ keyboard 部分脚本实际执行的动作：
    重建，不会因为重装而丢失；
 5. 写 `/etc/modules-load.d/tuxedo.conf`（开机自动加载 `tuxedo_keyboard` +
    `clevo_acpi`）并立即 `modprobe`，然后**确认模块真的加载了、LED 接口真的
-   出现了**——没有就报错退出并给出排查提示，不会假装成功；
-6. 安装 `kbdcolor` 工具和 Fn 亮度键守护进程 `kbd-bright.service` 并启动。
+   出现了**——没有就报错退出并给出排查提示，不会假装成功；接着重启 UPower，
+   让 GNOME/KDE 立刻认出键盘灯（它们的键盘亮度靠 UPower，而 UPower 只在启动时
+   识别键盘 LED）；
+6. 安装 `kbdcolor` 工具和 Fn 亮度键守护进程 `kbd-bright.service`。守护进程只在
+   检测不到 GNOME/KDE 时才启用——这两种桌面自己会处理 Fn 亮度键（有屏幕指示条
+   和控制中心滑块），再开守护进程会变成按一次跳两格。
 
 fan 部分脚本实际执行的动作：在临时目录编译自包含的 `clevo_fan_ctl` 小工具 →
 检查 `/dev/tuxedo_io` 存在 → 安装守护进程与 systemd 服务、设为开机自启并
 （重新）启动 → 装 `lm-sensors`（可选）。
 
 **重复安装是安全的**：`git pull` 之后直接再跑一次 `sudo bash install.sh`，
-脚本会重新构建、重新加载模块、重启两个服务，不会产生重复配置。
+脚本会重新构建；只有模块确实变了才重新加载（没变就保留正在运行的，键盘灯不会
+被打断），然后重启服务，不会产生重复配置。
 
 ---
 
@@ -102,12 +107,13 @@ sudo kbdcolor bright 128    # 仅调亮度
 | 物理键 | 行为 | 谁处理 |
 |---|---|---|
 | Fn + 颜色循环键 | 换色 | 内核驱动直接处理，开箱即用 |
-| Fn + 亮度 + / − | 增减亮度（步长 32） | `kbd-bright.service` 守护进程 |
+| Fn + 亮度 + / − | 增减亮度，屏幕上有指示条 | GNOME / KDE 自己处理（经 UPower）；其他桌面由 `kbd-bright.service` 处理（步长 32） |
 | Fn + 背光开关 | 亮/灭切换 | 同上 |
 
-> 为什么需要守护进程：驱动只把亮度键翻译成标准 `KEY_KBDILLUM*` 输入事件，
-> 交给桌面处理，而 GNOME/UPower 认不出新式命名的 `rgb:kbd_backlight`，
-> 事件无人接手。守护进程直接监听输入设备并写 LED 亮度。
+> 关于 Fn 亮度键：驱动只把亮度键翻译成标准 `KEY_KBDILLUM*` 输入事件，交给桌面
+> 处理。GNOME 和 KDE 通过系统服务 UPower 自己就能处理。装完驱动后按键没反应，
+> 通常是因为 UPower 只在启动时识别键盘 LED——安装脚本会重启 UPower。守护进程
+> 只是给没有原生支持的桌面准备的可选项；在 GNOME 上同时开两个，按一次会跳两格。
 
 调整步长：`sudo systemctl edit kbd-bright.service` 加一行
 `Environment=KBD_STEP=16`（默认 32）。
@@ -215,6 +221,7 @@ sudo clevo_fan_ctl autox 0x1            # 只让 1 号风扇恢复自动（掩�
 lsmod | grep -E 'clevo_acpi|tuxedo_keyboard'          # 两个模块都在
 ls /sys/class/leds/ | grep kbd                        # rgb:kbd_backlight 存在
 sudo kbdcolor ff8800                                  # 变橙色
+# GNOME / KDE：按 Fn 亮度键应出现屏幕指示条；控制中心应有键盘亮度滑块
 
 # 风扇
 systemctl is-active clevo-fancontrol                  # active
@@ -260,11 +267,13 @@ sudo rmmod clevo_acpi clevo_wmi uniwill_wmi tuxedo_io tuxedo_keyboard 2>/dev/nul
 | 安装时报 `/dev/tuxedo_io not found` | 键盘部分没装或没加载成功。先装 keyboard 部分：`sudo bash install.sh keyboard`；仍不行看下一条 |
 | 安装脚本报 `module tuxedo_keyboard did not load: ... No such device` | 这台机器不在驱动自带的 DMI/CPU 白名单里（本机型实测不会遇到）。手动处理：编辑 `/usr/src/tuxedo-keyboard-3.2.10/src/tuxedo_keyboard.c` 末尾的 DMI 表，把三条改成你机器 `/sys/class/dmi/id/` 下 `sys_vendor`、`board_vendor`、`chassis_vendor` 的值（去掉末尾空格），然后 `sudo dkms remove -m tuxedo-keyboard -v 3.2.10 --all && sudo dkms install -m tuxedo-keyboard -v 3.2.10` |
 | 模块加载失败 / 无 LED 接口 | ① Secure Boot 没关（`mokutil --sb-state`）② 内核头文件没装（`sudo apt install linux-headers-$(uname -r)`）③ 手动试 `sudo modprobe clevo_acpi` 看报错（`journalctl -k -b` 里搜 tuxedo / clevo） |
-| 风扇日志报 `no Clevo interface active` 或 `no valid temperature source` | 驱动模块没加载全：确认 `lsmod | grep -E 'clevo_acpi|tuxedo_io'`，缺了就 `sudo modprobe clevo_acpi tuxedo_io`；仍不行重跑 `sudo bash install.sh keyboard` |
+| 风扇日志报 `no Clevo interface active` 或 `no valid temperature source` | 驱动模块没加载全：确认 `lsmod \| grep -E 'clevo_acpi\|tuxedo_io'`，缺了就 `sudo modprobe clevo_acpi tuxedo_io`；仍不行重跑 `sudo bash install.sh keyboard` |
 | 升级到仓库最新版 | `cd clevo-fan-keyboard-fix && git pull && sudo bash install.sh`（重复安装安全） |
 | 升级内核后背光失效 | DKMS 应自动重编；异常时 `dkms status`、`sudo dkms autoinstall`，或重跑 `sudo bash install.sh keyboard` |
 | 模块已加载但写了颜色不亮 | 亮度默认是 0：`echo 255 \| sudo tee /sys/class/leds/rgb:kbd_backlight/brightness`，或直接 `sudo kbdcolor 颜色`（自动开亮度） |
-| Fn 亮度键没反应 | `systemctl status kbd-bright.service` 应为 active；`journalctl -u kbd-bright -f` 应随按键打印亮度变化 |
+| GNOME / KDE：按 Fn 亮度键没反应，或屏幕指示条、控制中心的键盘亮度滑块不见了 | 多半是 UPower 没跟上驱动的加载或重载（驱动是开机后才装的、或刚重载过）：`sudo systemctl restart upower`；仍不行就重跑 `sudo bash install.sh keyboard` |
+| 其他桌面：按 Fn 亮度键没反应 | 先试 `sudo systemctl restart upower`（你的桌面可能本来就支持）；需要守护进程就 `sudo systemctl enable --now kbd-bright.service`，再看 `journalctl -u kbd-bright -f` 是否随按键打印亮度变化 |
+| 按一次亮度键跳两格 | 桌面和 `kbd-bright.service` 在同时处理：`sudo systemctl disable --now kbd-bright.service`，留给桌面处理 |
 | 风扇服务没起来 | `systemctl status clevo-fancontrol` + `journalctl -u clevo-fancontrol -n 50`；确认 `/dev/tuxedo_io` 存在（不存在时守护进程会连续报错并全速兜底） |
 | 手动 `clevo_fan_ctl` 报 Permission denied | 该设备 root-only，加 `sudo` 运行即可 |
 | 温度仍高、风扇已全速 | 物理保养：清灰、换硅脂、垫高后部；再检查是否有别的程序同时在写风扇 |
@@ -278,6 +287,9 @@ sudo rmmod clevo_acpi clevo_wmi uniwill_wmi tuxedo_io tuxedo_keyboard 2>/dev/nul
 模块未签名加载不了。两条路：BIOS 里关掉 Secure Boot（最简单）；或自建 MOK
 证书给模块签名（搜索"dkms secure boot mok sign"，步骤较繁琐，本文不展开）。
 
+**Q: GNOME 下还需要 `kbd-bright` 守护进程吗？**
+不需要。GNOME 自己通过 UPower 处理 Fn 亮度键，还有屏幕指示条和控制中心滑块；
+安装脚本因此在 GNOME 下不启用守护进程。它只是给没有原生支持的桌面用的。
 **Q: `git clone` 报 GnuTLS / TLS 连接错误？**
 网络问题。配置代理（`git config --global http.proxy ...`）或直接从 release
 页面下载 zip 解压使用——本仓库自带驱动源码，装驱动不需要再 clone 别的仓库。

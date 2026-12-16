@@ -8,8 +8,9 @@ Linux fixes for Hasee / Clevo gaming laptops (NH5x barebones):
    stock EC auto curve never does until it's almost too late), with fail-safe
    full speed and a clean hand-back to the EC on exit.
 2. **RGB keyboard backlight** — makes the backlight controllable at all
-   (via the `clevo_acpi` driver bound to ACPI device `CLV0001`), plus a small
-   daemon so the **Fn brightness keys** work.
+   (via the `clevo_acpi` driver bound to ACPI device `CLV0001`). The **Fn
+   brightness keys** then work out of the box on GNOME; a small optional daemon
+   covers desktops that lack that support.
 
 ---
 
@@ -21,7 +22,7 @@ Ubuntu, two things are broken out of the box:
 | Problem | Symptom | Root cause |
 |---|---|---|
 | Fans never spin up | Both fans sit at minimum duty (30%) even at 83 °C CPU / 76 °C GPU; no fan RPM appears anywhere in the system (no hwmon fan sensor), so every fan tool is useless | This generation's Clevo BIOS ships a very lazy EC auto fan curve and never reports fan speed to the OS. The hardware and the control path are fine |
-| RGB keyboard uncontrollable | No keyboard backlight interface at all; after installing a driver, the Fn brightness keys still do nothing | Ubuntu ships no driver for ACPI device `CLV0001`, so nothing can talk to the backlight; and the new `rgb:kbd_backlight` LED name isn't handled by GNOME/UPower, so Fn brightness events go nowhere |
+| RGB keyboard uncontrollable | No keyboard backlight interface at all; after installing a driver, the Fn brightness keys still do nothing | Ubuntu ships no driver for ACPI device `CLV0001`, so nothing can talk to the backlight. And when the driver is loaded after boot the Fn brightness keys look dead: UPower, which GNOME uses for keyboard brightness, only picks up the LED when it starts |
 
 Measured effect of the fan daemon (same machine): idle CPU drops from
 63–65 °C to 46–49 °C; under full CPU load the temperature plateaus at a
@@ -62,8 +63,12 @@ sudo bash install.sh          # everything (keyboard + fan)
   systemd services. The build happens in a scratch copy: your clone is never
   modified. It verifies that the modules really loaded before reporting success.
 - Effective immediately, **no reboot needed**. Re-running the installer is
-  safe (e.g. after `git pull`): it rebuilds, reloads the modules and restarts
-  the services.
+  safe (e.g. after `git pull`): it rebuilds, reloads the modules only if they
+  changed, and restarts the services.
+- On GNOME the **Fn brightness keys work right away**: the installer restarts
+  UPower so that the desktop notices the new keyboard backlight (on-screen
+  indicator, quick-settings slider). The optional Fn-key daemon is left
+  disabled there.
 - Detailed install, tuning, uninstall and troubleshooting: **[docs/INSTALL.md](docs/INSTALL.md)**
   (in Chinese; the command blocks are language-independent).
 
@@ -78,7 +83,8 @@ sudo kbdcolor bright 128      # brightness 0-255
 
 # Fn keys
 #   Fn + color-cycle key   → next color (handled in-kernel, works out of the box)
-#   Fn + brightness +/-/off → handled by the kbd-bright-daemon service
+#   Fn + brightness +/-/off → handled by the desktop (GNOME: with an on-screen indicator);
+#                             other desktops: the kbd-bright-daemon service
 
 # Fans: taken over automatically after install, zero maintenance
 systemctl status clevo-fancontrol      # status
@@ -96,7 +102,7 @@ sudo clevo_fan_ctl auto                # hand all fans back to the EC (what stop
 │   ├── install-keyboard.sh       # driver build in a scratch copy + DKMS + load check + Fn-key daemon
 │   ├── tuxedo-keyboard/          # upstream driver source v3.2.10, unmodified, installed as-is (GPL-3.0)
 │   ├── kbdcolor                  # color-set helper (handles the brightness-defaults-to-0 trap)
-│   ├── kbd-bright-daemon.py      # Fn brightness-key daemon
+│   ├── kbd-bright-daemon.py      # optional Fn brightness-key daemon (for desktops without built-in support)
 │   └── kbd-bright.service
 ├── fan/
 │   ├── install-fan.sh            # fan daemon one-shot installer
@@ -129,9 +135,11 @@ OR-ed and `DMI_BOARD_VENDOR = "Notebook"` matches the Clevo barebone, and
 because the driver also skips the DMI check for a long list of CPU models
 (verified on the Z7-CT7NT by loading the unpatched build). The
 `tuxedo_keyboard` module creates the LED and the input device; `clevo_acpi`,
-bound to `CLV0001`, is the transport to the EC. `kbd-bright-daemon.py`
-listens on the driver's input device and turns the Fn brightness keys into
-LED brightness writes.
+bound to `CLV0001`, is the transport to the EC. The driver reports the Fn
+brightness keys as standard input events, and GNOME handles them through UPower
+(on-screen indicator, quick-settings slider). `kbd-bright-daemon.py` does the
+same job for desktops without such support. The installer enables it only
+there, because running both makes every key press step the brightness twice.
 
 ## How this was verified
 
@@ -150,6 +158,12 @@ Everything below was exercised on the reference machine (Z7-CT7NT, kernel
 - **Keyboard**: `kbdcolor` colour / `off` / brightness round trip on the real
   LED, and the installed Fn-key daemon driven with synthetic key events:
   brightness up/down/toggle, clamping at 255, auto-repeat ignored, colour kept.
+- **Desktop integration**: with the driver loaded, UPower exposes the keyboard
+  backlight (`org.freedesktop.UPower.KbdBacklight`) and GNOME handles the Fn
+  keys itself. Reloading the driver leaves UPower with a stale handle (its
+  writes fail and the on-screen indicator disappears), which is why the
+  installer restarts UPower and skips the reload when the rebuilt modules are
+  identical to the running ones.
 - **Boot sequence** (simulated without rebooting): with all modules unloaded,
   `systemd-modules-load` plus udev brought back exactly the module set seen at
   a real boot, and both services took over again.
@@ -161,6 +175,9 @@ Clevo models.
 ## Known limitations
 
 - Secure Boot must be off, or you sign the modules yourself.
+- Do not enable the Fn-key daemon on a desktop that already handles those keys
+  (GNOME does; KDE is assumed to): every key press would then step the
+  brightness twice.
 - This BIOS never reports fan RPM through any interface — fan state can only
   be judged from duty cycle + temperatures + sound. Firmware design, not a bug.
 - Custom static colors don't persist: the driver resets to white on load.

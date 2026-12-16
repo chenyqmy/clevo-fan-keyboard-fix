@@ -16,6 +16,13 @@
 > `tuxedo_keyboard` 模块创建的，`clevo_acpi` 只是到 EC 的传输通道；检查绑定关系应看
 > `/sys/bus/acpi/drivers/clevo_acpi/`（下面写的 `/sys/devices/platform/CLV0001:00/driver`
 > 是另一个同名节点，在那里看不到驱动）。现在的安装脚本原样安装驱动，不再打补丁。
+>
+> **再一处更正（阶段 8）**：“GNOME/UPower 认不出 `rgb:kbd_backlight`”也是错的。
+> GNOME 的 `gsd-power` 通过 UPower 就能处理亮度键（UPower 1.91 导出
+> `/org/freedesktop/UPower/KbdBacklight/rgbokbd_backlight`，带屏幕指示条和控制中心
+> 滑块）。当时按键没反应，是因为驱动在开机之后才装上，而 UPower 只在启动时识别
+> 键盘 LED。所以 `kbd-bright` 守护进程只是给没有原生支持的桌面用的可选项，安装
+> 脚本会重启 UPower，并且在 GNOME/KDE 下不启用守护进程（两个同开会抢着调亮度）。
 
 ## 0. 结论速览
 
@@ -151,6 +158,7 @@ echo 255 0 0 | sudo tee /sys/class/leds/rgb:kbd_backlight/multi_intensity   # �
 （`kbdcolor` 工具已内置这个顺序。）
 
 ### 阶段 8 — Fn 亮度键不生效
+> 2026-12-16 更正：下面的结论是错的，真实原因见文首说明；以下保留当时的记录。
 
 现象：驱动装好后，**Fn 颜色循环键能换色，但 Fn 亮度键没反应**。
 
@@ -229,8 +237,9 @@ zone0 示例：红 `0xF000FF00`、绿 `0xF00000FF`、蓝 `0xF0FF0000`、白 `0xF
 - **内核升级后**：DKMS 自动重建；异常时 `dkms status`、`sudo dkms autoinstall`。
 - **颜色对不上（红蓝反）**：固件内部是 BRG 顺序，驱动会转换；只有自行裸调
   原始 ACPI 时才需记住蓝色在高字节。
-- **Fn 亮度键没反应**：驱动只上报 `KEY_KBDILLUM*` 事件、桌面认不出
-  `rgb:kbd_backlight`——属设计如此，装 `kbd-bright.service` 即可。
+- **Fn 亮度键没反应 / 屏幕指示条消失**：GNOME、KDE 经 UPower 自己处理亮度键，而
+  UPower 只在启动时识别键盘 LED。驱动后装或刚重载过就 `sudo systemctl restart upower`；
+  仍不行重跑安装脚本。`kbd-bright.service` 只给没有原生支持的桌面用，别和桌面同开。
 - **`git clone` 报 GnuTLS/连接中断**：配代理，或直接用本仓库自带的驱动源码。
 
 ---
