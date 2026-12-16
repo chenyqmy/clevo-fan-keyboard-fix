@@ -2,9 +2,16 @@
 # kbdcolor - set the Clevo/Hasee RGB keyboard backlight color.
 #
 # Usage:
-#   sudo ./kbdcolor RRGGBB     e.g.  sudo ./kbdcolor ff8800
-#   sudo ./kbdcolor off        turn the backlight off
-#   sudo ./kbdcolor bright N   set overall brightness (0-255)
+#   kbdcolor RRGGBB     e.g.  kbdcolor ff8800      6-digit hex color (turns the light on if it is off)
+#   kbdcolor off                               turn the backlight off (the colour is kept)
+#   kbdcolor bright N                          set overall brightness (0-255)
+#
+# Based on the kbdcolor helper of wessel-novacustom/clevo-keyboard (GPL-3.0),
+# with the brightness handling changed: the light is switched on before a
+# colour is written, and `off` writes brightness 0 instead of colour 0 0 0, so
+# that the Fn brightness keys can switch the light back on.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Requires the clevo-keyboard / tuxedo_keyboard driver to be installed,
 # which creates /sys/class/leds/rgb:kbd_backlight/.
@@ -24,13 +31,20 @@ case "$1" in
         exit 1
         ;;
     off)
-        echo 0 0 0 > "$INT"
+        # Write brightness 0 rather than colour 0 0 0: the driver re-applies the stored
+        # colour on every brightness write, so with colour 0 0 0 the keyboard would stay
+        # dark even after Fn brightness-up / toggle. With brightness 0 those keys work.
+        echo 0 > "$LED/brightness"
         echo "backlight off"
         ;;
     bright)
-        if [ -z "$2" ]; then echo "usage: $0 bright N" >&2; exit 1; fi
-        echo "$2" > "$LED/brightness"
-        echo "brightness = $2"
+        n="$2"; max="$(cat "$LED/max_brightness" 2>/dev/null || echo 255)"
+        case "$n" in
+            ''|*[!0-9]*) echo "usage: $0 bright N   (N = 0-$max)" >&2; exit 1 ;;
+        esac
+        if [ "$n" -gt "$max" ]; then n="$max"; fi
+        echo "$n" > "$LED/brightness" || exit 1
+        echo "brightness = $n"
         ;;
     *)
         hex="${1#0x}"

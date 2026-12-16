@@ -13,6 +13,8 @@ keys behave as expected.
 
 No external Python modules required (uses the stdlib only).
 Run as root (e.g. via systemd), because the LED and event node are root-only.
+
+SPDX-License-Identifier: GPL-3.0-or-later
 """
 import glob
 import os

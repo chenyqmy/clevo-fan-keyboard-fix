@@ -1,7 +1,7 @@
 [Unit]
 Description=Clevo/Hasee keyboard backlight Fn-key handler
 Documentation=https://github.com/chenyqmy/clevo-fan-keyboard-fix
-After=multi-user.target
+After=systemd-modules-load.service multi-user.target
 
 [Service]
 Type=simple
