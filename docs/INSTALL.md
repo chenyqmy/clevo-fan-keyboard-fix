@@ -32,7 +32,7 @@ ls /sys/class/hwmon/hwmon*/fan*_input 2>/dev/null || echo "no fan sensor (expect
 |---|---|
 | 系统 | Linux（Debian/Ubuntu 最省事；其他发行版需自备 dkms/gcc/make/内核头文件） |
 | Secure Boot | **必须关闭**。内核模块未签名，开启时无法加载（BIOS 里关；确有需要签名加载见 §9 FAQ） |
-| 网络 | 安装时联网装依赖（dkms、build-essential、内核头文件、lm-sensors） |
+| 网络 | 安装时联网装依赖（dkms、build-essential、内核头文件；lm-sensors 可选） |
 | 权限 | sudo |
 
 ---
@@ -56,20 +56,25 @@ sudo bash install.sh fan        # ② 风扇守护进程（依赖 ① 提供的 
 
 keyboard 部分脚本实际执行的动作：
 
-1. 安装依赖 `dkms`、`build-essential`、`linux-headers-$(uname -r)`；
-2. 检测 Secure Boot（开启则警告并询问是否继续）；
-3. 读取本机 `/sys/class/dmi/id/{sys_vendor,board_vendor,chassis_vendor}`，
-   自动修改驱动 `tuxedo_keyboard.c` 的 DMI 白名单为你的机器（原版只认少数
-   厂商字符串，Hasee 不在其中）；
-4. `make` 构建 5 个内核模块（`clevo_acpi`、`clevo_wmi`、`tuxedo_keyboard`、
-   `tuxedo_io`、`uniwill_wmi`），通过 DKMS 安装（**升内核后自动重编**）；
+1. 检测 Secure Boot（开启则警告并询问是否继续）；
+2. 安装依赖 `dkms`、`build-essential`、`linux-headers-$(uname -r)`；
+3. 把驱动源码复制到临时目录，在那里构建 5 个内核模块（`clevo_acpi`、
+   `clevo_wmi`、`tuxedo_keyboard`、`tuxedo_io`、`uniwill_wmi`）——**你 clone
+   下来的目录不会被改动**。驱动源码原样使用、不打补丁：它自带的白名单本来就
+   认这台机器（原因见 README 的工作原理一节）；
+4. 通过 DKMS 安装（**升内核后自动重编**）；如果旧内核上已经装过同版本，会一并
+   重建，不会因为重装而丢失；
 5. 写 `/etc/modules-load.d/tuxedo.conf`（开机自动加载 `tuxedo_keyboard` +
-   `clevo_acpi`）并立即 `modprobe`；
+   `clevo_acpi`）并立即 `modprobe`，然后**确认模块真的加载了、LED 接口真的
+   出现了**——没有就报错退出并给出排查提示，不会假装成功；
 6. 安装 `kbdcolor` 工具和 Fn 亮度键守护进程 `kbd-bright.service` 并启动。
 
-fan 部分脚本实际执行的动作：编译自包含的 `clevo_fan_ctl` 小工具 → 检查
-`/dev/tuxedo_io` 存在 → 安装守护进程与 systemd 服务并设为开机自启 →
-装 `lm-sensors`（可选）。
+fan 部分脚本实际执行的动作：在临时目录编译自包含的 `clevo_fan_ctl` 小工具 →
+检查 `/dev/tuxedo_io` 存在 → 安装守护进程与 systemd 服务、设为开机自启并
+（重新）启动 → 装 `lm-sensors`（可选）。
+
+**重复安装是安全的**：`git pull` 之后直接再跑一次 `sudo bash install.sh`，
+脚本会重新构建、重新加载模块、重启两个服务，不会产生重复配置。
 
 ---
 
@@ -86,7 +91,7 @@ echo 255 136 0 | sudo tee $LED/multi_intensity   # R G B，各 0-255
 
 # 或者用 kbdcolor（自动处理亮度坑）
 sudo kbdcolor ff8800        # 颜色，6 位十六进制 RRGGBB
-sudo kbdcolor off           # 关灯
+sudo kbdcolor off           # 关灯（保留颜色，Fn 亮度键可再打开）
 sudo kbdcolor bright 128    # 仅调亮度
 ```
 
@@ -159,8 +164,10 @@ sudo systemctl daemon-reload && sudo systemctl enable kbd-color.service
 1. 通过 `/dev/tuxedo_io` 读 EC 的 CPU / GPU 温度，加上 `coretemp` 封装温度；
 2. 取最大值查曲线得到目标占空比（0–255），双风扇设同一值；
 3. **升速立即、降速每轮最多降 20**（避免临界温度附近风扇忽响忽停）；
+   首轮就读取并写入一次（立即从 EC 手里接管），之后每约 60 秒重申一次占空比；
 4. 连续 2 次读数/写入失败 → 两路风扇**全速兜底**并记日志；
-5. 服务停止时向 EC 发"恢复自动"命令（掩码 `0x0F`），风扇交还 EC。
+5. 服务停止时向 EC 发恢复自动命令（掩码 `0x0F`），风扇交还 EC；即使守护
+   进程被强杀，systemd 也会执行兜底命令完成这一步。
 
 ### 5.2 默认风扇曲线
 
@@ -188,10 +195,12 @@ journalctl -u clevo-fancontrol -f       # 实时日志（温度+占空比）
 sensors                                 # 温度总览（无风扇 RPM 栏位，属 EC 设计）
 sudo clevo_fan_ctl info                 # 手动读 EC：FANINFO1/2 的 byte0=占空比，byte2=CPU/GPU 温度
 
-# 应急手动控制（平时由守护进程负责）
-sudo clevo_fan_ctl set 0xFFFFFF         # 三路风扇全速
-sudo clevo_fan_ctl autox 0x0F           # 恢复 EC 自动（全部风扇）
-# ⚠️ 不要用 auto（参数 0）——在这代 BIOS 上是空操作
+# 应急手动控制（平时由守护进程负责；手动控制前先停服务）
+sudo clevo_fan_ctl set 255              # 全部风扇全速（占空比 0-255，所有风扇同值）
+sudo clevo_fan_ctl auto                 # 全部风扇恢复 EC 自动
+sudo clevo_fan_ctl autox 0x1            # 只让 1 号风扇恢复自动（掩码 bit0..3 对应 fan1..4）
+# 低于 76 的占空比会被拒绝（风扇可能停转），确实要试加 -f；setraw 0x...... 是原始打包值写法
+# 注意：掩码 0 是空操作（这代 BIOS 的坑），所以恢复自动不要用 autox 0
 ```
 
 停止服务（`sudo systemctl stop clevo-fancontrol`）会自动恢复 EC 自动模式；
@@ -209,6 +218,7 @@ sudo kbdcolor ff8800                                  # 变橙色
 
 # 风扇
 systemctl is-active clevo-fancontrol                  # active
+journalctl -u clevo-fancontrol -n 3              # 应有 duty 76->… 的接管记录，没有 error 行
 ls -l /dev/tuxedo_io                                  # 设备存在
 sudo clevo_fan_ctl info                               # byte0 占空比随负载变化
 # 满载测试：跑一会儿压测软件，听风扇升速、看日志占空比爬升
@@ -237,6 +247,8 @@ cd keyboard/tuxedo-keyboard
 sudo make dkmsremove                        # 卸载 DKMS 模块
 sudo rm -f /etc/modules-load.d/tuxedo.conf
 sudo reboot                                  # 回到原生状态（背光失控、EC 管风扇）
+# 不想重启：模块文件已删除时 modprobe -r 会报 not found，要用 rmmod 按依赖倒序卸载
+sudo rmmod clevo_acpi clevo_wmi uniwill_wmi tuxedo_io tuxedo_keyboard 2>/dev/null
 ```
 
 ---
@@ -246,14 +258,17 @@ sudo reboot                                  # 回到原生状态（背光失控
 | 现象 | 处理 |
 |---|---|
 | 安装时报 `/dev/tuxedo_io not found` | 键盘部分没装或没加载成功。先装 keyboard 部分：`sudo bash install.sh keyboard`；仍不行看下一条 |
-| 模块加载失败 / 无 LED 接口 | ① Secure Boot 没关（`mokutil --sb-state`）② 内核头文件没装（`sudo apt install linux-headers-$(uname -r)`）③ 手动试 `sudo modprobe clevo_acpi` 看报错（`dmesg \| tail`） |
+| 安装脚本报 `module tuxedo_keyboard did not load: ... No such device` | 这台机器不在驱动自带的 DMI/CPU 白名单里（本机型实测不会遇到）。手动处理：编辑 `/usr/src/tuxedo-keyboard-3.2.10/src/tuxedo_keyboard.c` 末尾的 DMI 表，把三条改成你机器 `/sys/class/dmi/id/` 下 `sys_vendor`、`board_vendor`、`chassis_vendor` 的值（去掉末尾空格），然后 `sudo dkms remove -m tuxedo-keyboard -v 3.2.10 --all && sudo dkms install -m tuxedo-keyboard -v 3.2.10` |
+| 模块加载失败 / 无 LED 接口 | ① Secure Boot 没关（`mokutil --sb-state`）② 内核头文件没装（`sudo apt install linux-headers-$(uname -r)`）③ 手动试 `sudo modprobe clevo_acpi` 看报错（`journalctl -k -b` 里搜 tuxedo / clevo） |
+| 风扇日志报 `no Clevo interface active` 或 `no valid temperature source` | 驱动模块没加载全：确认 `lsmod | grep -E 'clevo_acpi|tuxedo_io'`，缺了就 `sudo modprobe clevo_acpi tuxedo_io`；仍不行重跑 `sudo bash install.sh keyboard` |
+| 升级到仓库最新版 | `cd clevo-fan-keyboard-fix && git pull && sudo bash install.sh`（重复安装安全） |
 | 升级内核后背光失效 | DKMS 应自动重编；异常时 `dkms status`、`sudo dkms autoinstall`，或重跑 `sudo bash install.sh keyboard` |
 | 模块已加载但写了颜色不亮 | 亮度默认是 0：`echo 255 \| sudo tee /sys/class/leds/rgb:kbd_backlight/brightness`，或直接 `sudo kbdcolor 颜色`（自动开亮度） |
 | Fn 亮度键没反应 | `systemctl status kbd-bright.service` 应为 active；`journalctl -u kbd-bright -f` 应随按键打印亮度变化 |
 | 风扇服务没起来 | `systemctl status clevo-fancontrol` + `journalctl -u clevo-fancontrol -n 50`；确认 `/dev/tuxedo_io` 存在（不存在时守护进程会连续报错并全速兜底） |
 | 手动 `clevo_fan_ctl` 报 Permission denied | 该设备 root-only，加 `sudo` 运行即可 |
 | 温度仍高、风扇已全速 | 物理保养：清灰、换硅脂、垫高后部；再检查是否有别的程序同时在写风扇 |
-| 想恢复 EC 自动 | `sudo systemctl stop clevo-fancontrol`（自动交还），或手动 `sudo clevo_fan_ctl autox 0x0F` |
+| 想恢复 EC 自动 | `sudo systemctl stop clevo-fancontrol`（自动交还），或手动 `sudo clevo_fan_ctl auto` |
 
 ---
 

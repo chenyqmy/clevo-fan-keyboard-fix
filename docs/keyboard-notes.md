@@ -9,6 +9,14 @@
 
 ---
 
+> **2026-12-16 更正**：本文是当时的原始排查记录，其中“阶段 5”给驱动打的 DMI 补丁
+> 事后实测证明**并不需要**——上游驱动白名单的三条之间是“或”的关系，
+> `DMI_BOARD_VENDOR = "Notebook"` 在本机直接命中，而且驱动对本机 CPU 型号直接跳过
+> DMI 检查；已用未打补丁的构建实测加载成功。另外：LED 和输入设备是由
+> `tuxedo_keyboard` 模块创建的，`clevo_acpi` 只是到 EC 的传输通道；检查绑定关系应看
+> `/sys/bus/acpi/drivers/clevo_acpi/`（下面写的 `/sys/devices/platform/CLV0001:00/driver`
+> 是另一个同名节点，在那里看不到驱动）。现在的安装脚本原样安装驱动，不再打补丁。
+
 ## 0. 结论速览
 
 | 项目 | 结果 |
@@ -91,6 +99,8 @@ v3.2.10 源码（`keyboard/tuxedo-keyboard/`），无需再单独下载。
 
 ### 阶段 5 — 源码构建 + 关键的 DMI 补丁
 
+> 2026-12-16 更正：这个补丁后来实测证明不需要（见文首说明），以下保留当时的记录。
+
 驱动白名单（`tuxedo_keyboard.c` 的 `tuxedo_dmi_string_match[]`）原版只认
 `Notebook` / `No Enclosure` 等字符串，与 Hasee 机器不完全相符，需要把
 DMI 匹配改成机器实际值：
@@ -111,6 +121,10 @@ sudo modprobe tuxedo_keyboard
 `tuxedo_io.ko`、`uniwill_wmi.ko`。
 
 ### 阶段 6 — 手动加载 `clevo_acpi`
+
+> 2026-12-16 更正：当时的解释不对。真正原因是 `clevo_acpi` 没有被自动加载（它不在
+> `modules-load.d` 里，udev 也不会为开机时已存在的设备重新触发自动加载）；加载一个带
+> ACPI 驱动的模块时，内核会立即去匹配已枚举的设备。现在的安装脚本显式 `modprobe clevo_acpi`。
 
 装好后发现：`tuxedo_keyboard` 已加载，但 `clevo_acpi` **没有自动加载**，
 `CLV0001` 仍无驱动。原因：`CLV0001` 设备在**开机时早已枚举完毕**，而驱动是
@@ -161,7 +175,7 @@ echo 255 | sudo tee $LED/brightness          # 先开亮度（0-255）
 echo R G B | sudo tee $LED/multi_intensity   # 再设颜色
 
 sudo kbdcolor ff8800     # 橙（自动先开亮度）
-sudo kbdcolor off        # 关灯
+sudo kbdcolor off        # 关灯（写亮度 0、保留颜色，Fn 亮度键可再打开）
 sudo kbdcolor bright 128 # 亮度
 
 echo "options tuxedo_keyboard kbd_backlight_mode=1" | sudo tee /etc/modprobe.d/tuxedo_keyboard.conf

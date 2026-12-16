@@ -19,10 +19,13 @@ Ubuntu 后遇到两个问题：
 | 问题 | 症状 | 根因 |
 |---|---|---|
 | 风扇不转 | CPU 83°C / GPU 76°C 时双风扇仍停留在最低占空比 30%；系统里完全看不到风扇转速（无 hwmon fan 传感器），各种风扇工具全部失效 | 这代 Clevo BIOS 的 EC 自动风扇曲线过于迟钝，且不向系统上报转速。风扇硬件和链路本身是好的 |
-| RGB 键盘灯失控 | 系统里没有任何键盘背光接口；装上驱动后 Fn 亮度键又没反应 | ACPI 设备 `CLV0001` 没有驱动绑定（驱动白名单不认 Hasee 的 DMI 字符串）；`rgb:kbd_backlight` 是新式 LED 命名，GNOME/UPower 不处理它的亮度键事件 |
+| RGB 键盘灯失控 | 系统里没有任何键盘背光接口；装上驱动后 Fn 亮度键又没反应 | Ubuntu 没有为 ACPI 设备 `CLV0001` 配驱动，系统根本没有通道能跟背光对话；装上驱动后，`rgb:kbd_backlight` 是新式 LED 命名，GNOME/UPower 不处理它的亮度键事件 |
 
 风扇守护进程的实测效果（同一台机器）：空载 CPU 从 63–65°C 降到 46–49°C；
 纯 CPU 满载从"持续爬升逼近 89°C"变为"71°C 平台稳住"。
+
+2026-12-16 用当前代码复测：从 63°C 起跑 12 线程满载，温度稳定在 75–78°C（占空比
+5 秒内跟上），停载后占空比每轮最多降 20。
 
 ## 已验证机型
 
@@ -35,7 +38,9 @@ Ubuntu 后遇到两个问题：
 
 同模具的神舟机型（**Z7-CT7NA、Z7-CT5NA、Z7-CT7VT、Z7M-CT7NA** 等，DMI 板号同为
 `NH5x_7xRCx`）理论上直接适用。其他 Clevo 准系统贴牌机（Insyde BIOS、存在
-`CLV0001` 设备）也可尝试——安装脚本会按你本机实际 DMI 自动修改驱动白名单。
+`CLV0001` 设备）也可尝试——上游驱动**原样安装、不打补丁**，它自带的白名单本来就
+认这一类机器（原因见下文“工作原理”；极少数机器若 `modprobe` 报 `No such device`，
+见使用说明的排错一节）。
 
 ## 快速安装
 
@@ -48,7 +53,10 @@ sudo bash install.sh        # 全部安装（键盘 + 风扇）
 
 - 需要 Secure Boot **关闭**（内核模块未签名）。
 - 安装脚本会自动装依赖（dkms、内核头文件、gcc），构建驱动并设为 DKMS（升内核自动重编），
-  然后启动两个 systemd 服务。装完即生效，无需重启。
+  然后启动两个 systemd 服务。编译在临时副本里进行，**不会改动你 clone 下来的目录**；
+  脚本会先确认模块真的加载成功才算安装完成。
+- 装完即生效，无需重启。重复安装是安全的（比如 `git pull` 之后）：会重新构建、
+  重新加载模块并重启服务。
 - 详细说明、调参、卸载、排错见 **[docs/INSTALL.md](docs/INSTALL.md)**。
 
 ## 装完怎么用
@@ -57,7 +65,7 @@ sudo bash install.sh        # 全部安装（键盘 + 风扇）
 # 键盘灯（单区 RGB，颜色即时生效）
 sudo kbdcolor ff8800          # 橙色
 sudo kbdcolor 00a0ff          # 蓝色
-sudo kbdcolor off             # 关灯
+sudo kbdcolor off             # 关灯（保留颜色，Fn 键可再打开）
 sudo kbdcolor bright 128      # 亮度 0-255
 
 # Fn 快捷键
@@ -68,6 +76,8 @@ sudo kbdcolor bright 128      # 亮度 0-255
 systemctl status clevo-fancontrol      # 看状态
 journalctl -u clevo-fancontrol -f      # 实时温度/占空比日志
 sudo clevo_fan_ctl info                # 手动查看 EC 温度与风扇占空比
+sudo clevo_fan_ctl set 255             # 应急：全部风扇全速（手动控制前先停服务）
+sudo clevo_fan_ctl auto                # 全部风扇交还 EC（停服务时会自动做）
 ```
 
 ## 目录结构
@@ -75,8 +85,8 @@ sudo clevo_fan_ctl info                # 手动查看 EC 温度与风扇占空�
 ```
 ├── install.sh                    # 一键安装入口（keyboard / fan / all）
 ├── keyboard/
-│   ├── install-keyboard.sh       # 驱动构建 + DMI 自动补丁 + DKMS + Fn 亮度守护进程
-│   ├── tuxedo-keyboard/          # 上游原版驱动源码 v3.2.10（GPL-3.0）
+│   ├── install-keyboard.sh       # 临时副本里构建驱动 + DKMS + 加载校验 + Fn 亮度守护进程
+│   ├── tuxedo-keyboard/          # 上游原版驱动源码 v3.2.10，原样安装（GPL-3.0）
 │   ├── kbdcolor                  # 改色小工具（自动先开亮度）
 │   ├── kbd-bright-daemon.py      # Fn 亮度键守护进程
 │   └── kbd-bright.service
@@ -96,14 +106,40 @@ sudo clevo_fan_ctl info                # 手动查看 EC 温度与风扇占空�
 **风扇** —— root 的 systemd 守护进程每 5 秒通过 `tuxedo_io` 驱动读取
 CPU/GPU 温度（EC FANINFO 寄存器 + `coretemp` 封装温度），按线性
 温度→占空比曲线同时驱动双风扇：升速立即、降速缓行（避免风扇忽响忽停）、
-连续出错时全速兜底、服务停止时把风扇交还 EC 自动模式。曲线就是
+连续出错时全速兜底、服务停止时把风扇交还 EC 自动模式。守护进程启动后第一轮
+就写入占空比、立即从 EC 手里接管，之后每 60 秒重申一次；服务单元还带一个
+`ExecStopPost` 兜底，即使守护进程被强杀也会把风扇交还 EC。曲线就是
 `fan/clevo_fan_control.py` 顶部的 `CURVE` 列表，改完重启服务即可生效。
 
 **键盘** —— 背光由 ACPI 设备 `CLV0001` 经 `_DSM` 调用控制。本仓库原样收录
-上游 `tuxedo-keyboard` 3.2.10 源码；安装时用你机器的实际 DMI 字符串自动
-修改 `tuxedo_keyboard.c` 的白名单——这正是贴牌机（原版白名单只认
-`Notebook` 等少数字符串，Hasee 上报 `HASEE Computer`）能用的关键。
-`kbd-bright-daemon.py` 监听驱动的输入设备，把 Fn 亮度键翻译成 LED 亮度写入。
+上游 `tuxedo-keyboard` 3.2.10 源码并**原样安装，不需要打补丁**：驱动自带的
+加载检查在这台机器上本来就能通过——白名单各条之间是“或”的关系，其中
+`DMI_BOARD_VENDOR = "Notebook"` 正好命中蓝天准系统；另外驱动对一大片 CPU
+型号直接跳过 DMI 检查（已在本机用未打补丁的构建实测加载成功）。
+`tuxedo_keyboard` 模块负责创建 LED 和输入设备，绑定在 `CLV0001` 上的
+`clevo_acpi` 是到 EC 的传输通道。`kbd-bright-daemon.py` 监听驱动的输入设备，
+把 Fn 亮度键翻译成 LED 亮度写入。
+
+## 验证情况
+
+以下都在参考机型（Z7-CT7NT，内核 7.0.0-48）上于 2026-12-16 实测，方式是先卸载
+旧安装、再从干净状态操作：
+
+- **全新安装**：干净状态下 `sudo bash install.sh`——原版驱动构建成功、模块加载、
+  LED 接口出现、两个服务 active，clone 目录没有任何被修改或 root 属主的文件。
+- **重复安装**：在已运行的状态上再装一次——模块被卸载并重新加载，服务重启，
+  配置不重复。
+- **风扇**：12 线程满载稳定在 75–78°C（占空比 5 秒内 135→190），停载后每轮降幅
+  不超过 20；`systemctl stop` 和 `kill -9` 都会把风扇交还 EC，服务回来后首轮
+  即重新接管。
+- **键盘**：`kbdcolor` 的设色 / `off` / 调亮度在真实 LED 上往返验证；已安装的
+  Fn 键守护进程用合成按键事件驱动实测——亮度加/减/开关、到 255 封顶、按住不放
+  的重复事件被忽略、颜色保持不变。
+- **开机流程**（不重启的等价模拟）：卸载全部模块后，由 `systemd-modules-load`
+  和 udev 拉起的模块集合与真实开机时完全一致，两个服务随后正常接管。
+- **卸载**：按文档步骤卸载后无任何残留。
+
+未测试：其他发行版、开启 Secure Boot（模块签名）、其他 Clevo 机型。
 
 ## 已知限制
 
@@ -117,22 +153,24 @@ CPU/GPU 温度（EC FANINFO 寄存器 + `coretemp` 封装温度），按线性
 ## 卸载
 
 ```bash
-# 风扇
+# 风扇（停服务时会自动把风扇交还 EC）
 sudo systemctl disable --now clevo-fancontrol
 sudo rm -f /etc/systemd/system/clevo-fancontrol.service /usr/local/bin/clevo_fan_control.py /usr/local/bin/clevo_fan_ctl
-sudo systemctl daemon-reload
 
-# 键盘（卸载后重启）
+# 键盘（卸载后重启，或按使用说明用 rmmod 立即卸载）
 sudo systemctl disable --now kbd-bright.service
-sudo rm -f /usr/local/bin/kbd-bright-daemon.py /usr/local/bin/kbdcolor /etc/systemd/system/kbd-bright.service
+sudo rm -f /usr/local/bin/kbd-bright-daemon.py /usr/local/bin/kbdcolor \
+           /etc/systemd/system/kbd-bright.service /etc/systemd/system/kbd-color.service \
+           /etc/modprobe.d/tuxedo_keyboard.conf
 cd keyboard/tuxedo-keyboard && sudo make dkmsremove
 sudo rm -f /etc/modules-load.d/tuxedo.conf
+sudo systemctl daemon-reload
 ```
 
 ## 致谢与许可
 
 - 键盘驱动 vendored 自 [wessel-novacustom/clevo-keyboard](https://github.com/wessel-novacustom/clevo-keyboard)
   （原 TUXEDO Computers `tuxedo-keyboard` 的非 TUXEDO 硬件兼容分支），
-  原样收录、仅由安装脚本按机型修改 DMI 白名单。
+  对应上游提交 `a74104c01459`，原样收录。`kbdcolor` 改自同一项目的同名小工具。
 - 风扇控制通过同一驱动提供的 `/dev/tuxedo_io` 接口完成。
-- 本仓库整体以 **GPL-3.0** 发布（见 [LICENSE](LICENSE)）。
+- 本仓库整体以 **GPL-3.0-or-later** 发布（见 [LICENSE](LICENSE)）。

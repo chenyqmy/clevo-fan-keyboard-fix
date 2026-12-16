@@ -142,8 +142,11 @@ systemd 服务 clevo-fancontrol.service（root 运行、开机自启、停止时
 - **升速优先、降速缓降**：目标高于当前值时立即升；降低时每轮（5s）最多降 20，
   避免临界温度附近风扇忽响忽停。
 - **故障全速兜底**：连续 2 次读不到温度/写入失败 → 两路风扇设 255，并打日志。
-- **退出恢复 EC**：收到 SIGTERM/SIGINT 时发 `autox 0x0F`（EC 自动掩码），
-  停止服务后风扇由 EC 接管，不会残留在低速手动档。
+- **退出恢复 EC**：收到 SIGTERM/SIGINT 时发恢复自动命令（掩码 `0x0F`），
+  停止服务后风扇由 EC 接管，不会残留在低速手动档；服务单元另带 `ExecStopPost`
+  兜底，守护进程被强杀时 systemd 也会执行这一步。
+- **首轮接管 + 周期重申**（2026-12-16 加入）：启动后第一轮就写入占空比，不管 EC
+  当时停在哪一档；之后每约 60 秒无条件重写一次，EC 意外丢掉设定也能自愈。
 
 ---
 
@@ -225,6 +228,14 @@ DKMS 升级后无需改代码重编。
 
 ---
 
+### 8.4 复测（2026-12-16，当前仓库代码）
+
+卸载旧版、全新安装后实测：空闲 61–65°C（占空比 120–145）；12 线程满载 75 秒，
+5 秒内占空比 135→190，平台 75–78°C（占空比 195–205）；停载后
+205→185→165→160→145→140，每轮降幅不超过 20。`systemctl stop` 与 `kill -9` 均确认
+风扇交还 EC，服务重启后首轮即接管。停止服务后，EC 自动模式在空闲（约 64°C）下
+的占空比为 1 秒 104 → 3 秒 78 → 6 秒 69 → 12 秒 76，即回落到空载档 76。
+
 ## 9. 回滚后状态
 
 卸载并重启后，风扇完全由 EC 自动曲线控制（即修复前状态）；如曾手动锁过
@@ -243,8 +254,8 @@ DKMS 升级后无需改代码重编。
 | 读 FANINFO1 | `R_CL_FANINFO1` | `0x63` | — | 见下字节布局 |
 | 读 FANINFO2 | `R_CL_FANINFO2` | `0x64` | — | 见下字节布局 |
 | 读 FANINFO3 | `R_CL_FANINFO3` | `0x6E` | — | 本机与 FANINFO2 完全相同 |
-| 设风扇转速 | `W_CL_FANSPEED` | `0x68` | 32 位，低→高字节 = fan1..fan4 占空比（0–255） | 例：`0xFFFFFF` 三路满转 |
-| 恢复自动 | `W_CL_FANAUTO` | `0x69` | **掩码** bit0~3 = 恢复对应风扇自动 | 例：`0x0F` 全部恢复；`0` = 空操作 |
+| 设风扇转速 | `W_CL_FANSPEED` | `0x68` | 32 位，低→高字节 = fan1..fan4 占空比（0–255） | 例：`0xFFFFFF` 三路满转。工具：`clevo_fan_ctl set <duty>`（所有风扇同值）、`setraw <值>`（原始打包值） |
+| 恢复自动 | `W_CL_FANAUTO` | `0x69` | **掩码** bit0~3 = 恢复对应风扇自动 | 例：`0x0F` 全部恢复；`0` = 空操作。工具：`clevo_fan_ctl auto`（即 0x0F）、`autox <掩码>` |
 
 FANINFO 返回值字节布局（LE，byte3 恒为 0）：
 
@@ -262,6 +273,8 @@ systemctl status clevo-fancontrol
 journalctl -u clevo-fancontrol -f
 sensors
 sudo clevo_fan_ctl info
+sudo clevo_fan_ctl set 255                 # 应急：全部风扇全速（手动控制前先停服务）
+sudo clevo_fan_ctl auto                    # 全部风扇恢复 EC 自动
 sudo systemctl restart clevo-fancontrol   # 改曲线后重启
 sudo systemctl stop clevo-fancontrol      # 停服务并恢复 EC 自动
 ```
