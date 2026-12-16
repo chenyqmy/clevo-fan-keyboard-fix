@@ -8,8 +8,10 @@
 #   2. installs build prerequisites (dkms, gcc, make, kernel headers)
 #   3. builds the driver in a scratch copy - your clone is never written to -
 #      and registers it with DKMS (auto-rebuild on kernel upgrades)
-#   4. loads the modules now and verifies that they are really up
-#   5. installs the `kbdcolor` helper and the Fn-brightness-key daemon
+#   4. loads the modules now, verifies that they are really up, and restarts UPower
+#      so that GNOME/KDE see the keyboard backlight immediately
+#   5. installs the `kbdcolor` helper and the Fn-brightness-key daemon (the daemon
+#      is only enabled on desktops that do not handle those keys themselves)
 #
 # The driver source is used exactly as shipped in this repo, unmodified. Its
 # stock DMI/CPU whitelist already accepts the Hasee NH5x (board vendor
@@ -129,14 +131,28 @@ mkdir -p /etc/modules-load.d
 for m in tuxedo_keyboard clevo_acpi; do
     grep -qx "$m" /etc/modules-load.d/tuxedo.conf 2>/dev/null || echo "$m" >> /etc/modules-load.d/tuxedo.conf
 done
+# true if any of our modules that is running differs from the freshly built one
+modules_changed() {
+    for m in tuxedo_keyboard clevo_wmi uniwill_wmi clevo_acpi tuxedo_io; do
+        loaded "$m" || continue
+        old="$(cat "/sys/module/$m/srcversion" 2>/dev/null)"
+        new="$(modinfo -k "$KVER" -F srcversion "$m" 2>/dev/null)"
+        [ -n "$old" ] && [ "$old" = "$new" ] || return 0
+    done
+    return 1
+}
+
 NEED_REBOOT=0
-if [ "$WAS_LOADED" = 1 ]; then
-    # a previous build is still in the kernel: unload it so the rebuilt modules take effect now.
-    # rmmod, not modprobe -r: the latter needs the module file on disk and fails with
-    # "Module not found" once dkms remove has deleted it. Dependents go first.
+if [ "$WAS_LOADED" = 1 ] && modules_changed; then
+    # a different build is still in the kernel: unload it so the rebuilt modules take
+    # effect now. rmmod, not modprobe -r: the latter needs the module file on disk and
+    # fails with "Module not found" once dkms remove has deleted it. Dependents go first.
     systemctl is-active --quiet kbd-bright.service && systemctl stop kbd-bright.service
     for m in clevo_acpi clevo_wmi uniwill_wmi tuxedo_io tuxedo_keyboard; do rmmod "$m" 2>/dev/null || true; done
     loaded tuxedo_keyboard && NEED_REBOOT=1
+    echo "  the previously loaded build differed: modules unloaded for the reload"
+elif [ "$WAS_LOADED" = 1 ]; then
+    echo "  the running modules are identical to the rebuilt ones: keeping them loaded"
 fi
 for m in tuxedo_keyboard clevo_acpi; do
     if ! out="$(modprobe "$m" 2>&1)"; then
@@ -149,6 +165,13 @@ for m in tuxedo_keyboard clevo_acpi; do
     loaded "$m" || { echo "ERROR: module $m is not loaded" >&2; print_load_hints; exit 1; }
 done
 echo "  modules loaded: tuxedo_keyboard clevo_acpi"
+# UPower, which GNOME and KDE use for the keyboard backlight, finds the LED only when it
+# starts and does not recover when the driver is loaded or reloaded afterwards. Without
+# this restart the desktop's Fn-key handling (and its on-screen indicator) stays dead
+# until the next boot.
+if systemctl is-active --quiet upower.service; then
+    systemctl try-restart upower.service && echo "  upower restarted, so the desktop sees the keyboard backlight now"
+fi
 if ls /sys/class/leds/ | grep -q kbd_backlight; then
     echo "  LED interface: $(ls /sys/class/leds/ | grep kbd_backlight | tr '\n' ' ')"
 else
@@ -162,14 +185,38 @@ install -m 0755 "$SRC_DIR/kbdcolor"              /usr/local/bin/kbdcolor
 install -m 0755 "$SRC_DIR/kbd-bright-daemon.py"  /usr/local/bin/kbd-bright-daemon.py
 install -m 0644 "$SRC_DIR/kbd-bright.service"    /etc/systemd/system/kbd-bright.service
 systemctl daemon-reload
-systemctl enable kbd-bright.service >/dev/null 2>&1
-# restart (not just enable --now): a daemon from a previous install must pick up the new files
-systemctl restart kbd-bright.service 2>&1 || echo "  WARNING: could not (re)start kbd-bright.service"
-sleep 1
-if systemctl is-active --quiet kbd-bright.service; then
-    echo "  kbd-bright.service: active"
+# GNOME and KDE handle the Fn brightness keys themselves (on-screen indicator, settings
+# slider) through UPower. Running the daemon on top of them makes every key press step
+# twice, so it is only enabled where no such desktop is running. A unit that is already
+# enabled is never touched: that is an explicit choice.
+DESKTOP=""
+pgrep -x gnome-shell >/dev/null 2>&1 && DESKTOP="GNOME"
+pgrep -x plasmashell >/dev/null 2>&1 && DESKTOP="KDE"
+if systemctl is-enabled --quiet kbd-bright.service 2>/dev/null; then
+    systemctl restart kbd-bright.service 2>&1 || echo "  WARNING: could not (re)start kbd-bright.service"
+    sleep 1
+    if systemctl is-active --quiet kbd-bright.service; then
+        echo "  kbd-bright.service: active (it was already enabled)"
+    else
+        echo "  WARNING: kbd-bright.service is not active (journalctl -u kbd-bright -n 20)"
+    fi
+    if [ -n "$DESKTOP" ]; then
+        echo "  NOTE: $DESKTOP handles the Fn brightness keys itself. With the daemon also enabled"
+        echo "        each key press may step twice; to leave it to the desktop:"
+        echo "            sudo systemctl disable --now kbd-bright.service"
+    fi
+elif [ -n "$DESKTOP" ]; then
+    echo "  kbd-bright.service: installed, not enabled - $DESKTOP handles the Fn brightness keys itself"
+    echo "        (if yours does not: sudo systemctl enable --now kbd-bright.service)"
 else
-    echo "  WARNING: kbd-bright.service is not active (journalctl -u kbd-bright -n 20)"
+    systemctl enable kbd-bright.service >/dev/null 2>&1
+    systemctl restart kbd-bright.service 2>&1 || echo "  WARNING: could not (re)start kbd-bright.service"
+    sleep 1
+    if systemctl is-active --quiet kbd-bright.service; then
+        echo "  kbd-bright.service: active (no desktop with built-in keyboard brightness was found)"
+    else
+        echo "  WARNING: kbd-bright.service is not active (journalctl -u kbd-bright -n 20)"
+    fi
 fi
 
 echo

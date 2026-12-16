@@ -4,8 +4,10 @@ kbd-bright-daemon - make the Clevo/Hasee Fn brightness keys work.
 
 The clevo_acpi / tuxedo_keyboard driver only *reports* the Fn brightness keys
 as standard KEY_KBDILLUMUP / KEY_KBDILLUMDOWN / KEY_KBDILLUMTOGGLE input
-events. On this machine the desktop (GNOME/UPower) does not pick up the
-new-style `rgb:kbd_backlight` LED, so nothing reacts.
+events. Desktops such as GNOME and KDE handle them themselves through UPower
+(on-screen indicator, settings slider); this daemon is for desktops that do
+not. Do not run it on top of a desktop that already handles the keys: every
+key press would then step the brightness twice.
 
 This daemon listens on the "TUXEDO Keyboard" input device and adjusts
 /sys/class/leds/rgb:kbd_backlight/brightness directly, so the Fn brightness
