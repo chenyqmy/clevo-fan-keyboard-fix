@@ -33,8 +33,11 @@ MIN_DUTY, MAX_DUTY = 76, 255  # never below EC idle duty; 255 = max
 RAMP_DOWN = 20             # max duty decrease per tick
 
 # (temp C, duty 0-255) - general temps from max(cpu, gpu)
-CURVE = [(0, 76), (45, 76), (50, 84), (55, 96), (60, 115), (65, 140),
-         (70, 165), (75, 190), (80, 215), (85, 235), (90, 255), (200, 255)]
+# Low/mid-load section shifted ~5 C right vs the original curve; the >=85 C
+# safety ramp is unchanged.  Tested on the reference machine: at 56-60 C this
+# drops the duty from ~100-115 to ~86-96, while 90 C still gives 255.
+CURVE = [(0, 76), (50, 76), (55, 84), (60, 96), (65, 115), (70, 140),
+         (75, 165), (80, 200), (85, 235), (90, 255), (200, 255)]
 
 def curve_duty(t):
     for (t0, d0), (t1, d1) in zip(CURVE, CURVE[1:]):

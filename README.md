@@ -28,9 +28,11 @@ Measured effect of the fan daemon (same machine): idle CPU drops from
 63–65 °C to 46–49 °C; under full CPU load the temperature plateaus at a
 stable 71 °C instead of climbing towards 89 °C.
 
-Re-verified on 2026-12-16 with the current code: a 12-thread load starting
+Re-verified on 2026-12-16 with the original curve: a 12-thread load starting
 from a 63 °C baseline is held at 75–78 °C (duty 135→190 within 5 s), and the
-duty steps back down by at most 20 per tick once the load ends.
+duty steps back down by at most 20 per tick once the load ends. The shipped
+curve was later relaxed by ~5 °C below 80 °C to reduce light-load noise; the
+85 °C+ safety ramp is unchanged.
 
 ## Tested hardware
 
@@ -150,8 +152,9 @@ Everything below was exercised on the reference machine (Z7-CT7NT, kernel
   active, clone untouched (no modified or root-owned files).
 - **Reinstall** over a running install: modules unloaded and reloaded,
   services restarted, no duplicated configuration.
-- **Fan**: a 12-thread load is held at 75–78 °C (duty 135→190 within 5 s),
-  duty steps down by at most 20 per tick after the load ends; `systemctl stop`
+- **Fan**: with the original curve, a 12-thread load is held at 75–78 °C
+  (duty 135→190 within 5 s), duty steps down by at most 20 per tick after the
+  load ends; `systemctl stop`
   and `kill -9` both return the fans to the EC, and the daemon takes over
   again on its first tick when it comes back.
 - **Keyboard**: `kbdcolor` colour / `off` / brightness round trip on the real
