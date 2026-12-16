@@ -1,10 +1,14 @@
 [Unit]
 Description=Clevo/Hasee fan control daemon (tuxedo_io, early fan curve)
-After=multi-user.target
+Documentation=https://github.com/chenyqmy/clevo-fan-keyboard-fix
+After=systemd-modules-load.service multi-user.target
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 /usr/local/bin/clevo_fan_control.py
+# Safety net: hand the fans back to the EC even if the daemon is killed.
+# (Runs on every stop; harmless when the daemon already restored EC auto itself.)
+ExecStopPost=-/usr/local/bin/clevo_fan_ctl auto
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10

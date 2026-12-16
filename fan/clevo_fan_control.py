@@ -14,6 +14,8 @@ EC _DSM facts (from DSDT disassembly of this machine):
 FANINFO1 bytes LE: [fan1_duty, mid_sensor_temp, cpu_ec_temp, 0]
 FANINFO2 bytes LE: [fan2_duty, 1, gpu_ec_temp, 0]
 
+The EC is reached through the small helper clevo_fan_ctl (same directory).
+
 Tune the CURVE below to your liking, then restart the service:
     sudo systemctl restart clevo-fancontrol
 
@@ -24,8 +26,11 @@ import glob, os, re, signal, subprocess, sys, time
 CTL_CANDIDATES = [os.environ.get("CLEVO_CTL", ""), "/usr/local/bin/clevo_fan_ctl",
                   os.path.join(os.path.dirname(os.path.abspath(__file__)), "clevo_fan_ctl")]
 CTL = next((c for c in CTL_CANDIDATES if c and os.path.exists(c)), "/usr/local/bin/clevo_fan_ctl")
-INTERVAL = 5
+DEVICE = "/dev/tuxedo_io"
+INTERVAL = 5               # seconds between ticks
+REASSERT_TICKS = 12        # rewrite the duty this often even if unchanged (~60 s)
 MIN_DUTY, MAX_DUTY = 76, 255  # never below EC idle duty; 255 = max
+RAMP_DOWN = 20             # max duty decrease per tick
 
 # (temp C, duty 0-255) - general temps from max(cpu, gpu)
 CURVE = [(0, 76), (45, 76), (50, 84), (55, 96), (60, 115), (65, 140),
@@ -65,18 +70,17 @@ def faninfo():
     return out
 
 def set_fans(duty):
-    val = duty | (duty << 8) | (duty << 16)  # fan1, fan2, fan3; fan4 byte = 0
-    r = subprocess.run([CTL, "set", hex(val)], capture_output=True, text=True, timeout=5)
+    r = subprocess.run([CTL, "set", str(duty)], capture_output=True, text=True, timeout=5)
     if r.returncode != 0:
-        raise RuntimeError(f"ctl set rc={r.returncode} {r.stderr.strip()}")
+        raise RuntimeError(f"ctl set {duty} rc={r.returncode} {r.stderr.strip()}")
 
 def restore_auto():
     try:
-        subprocess.run([CTL, "autox", "0x0F"], capture_output=True, text=True, timeout=5)
+        subprocess.run([CTL, "auto"], capture_output=True, text=True, timeout=5)
         print("clevo-fancontrol: EC auto restored (mask 0x0F)", flush=True)
     except Exception as e:
         print(f"clevo-fancontrol: auto-restore failed ({e}); "
-              f"run manually: sudo {CTL} autox 0x0F", flush=True)
+              f"run manually: sudo {CTL} auto", flush=True)
 
 stop = False
 def on_signal(signum, frame):
@@ -85,30 +89,53 @@ signal.signal(signal.SIGTERM, on_signal)
 signal.signal(signal.SIGINT, on_signal)
 
 def main():
+    if not os.path.exists(DEVICE):
+        print(f"clevo-fancontrol: {DEVICE} not found - is the tuxedo-keyboard driver loaded? "
+              f"(keyboard/install-keyboard.sh). Will keep retrying.", flush=True)
     print(f"clevo-fancontrol: start ctl={CTL} interval={INTERVAL}s curve={CURVE}", flush=True)
-    duty = MIN_DUTY; fails = 0; tick = 0
+    duty = MIN_DUTY; fails = 0; tick = 0; ec_warned = False
     while not stop:
         tick += 1
         try:
             fi = faninfo()
             cpu_ec = fi["FANINFO1"][2]; gpu_ec = fi["FANINFO2"][2]
-            temps = [t for t in (cpu_ec, gpu_ec, coretemp_pkg_c()) if t]
+            core = coretemp_pkg_c()
+            temps = [t for t in (cpu_ec, gpu_ec, core) if t]
+            if not temps:
+                raise RuntimeError(f"no valid temperature source "
+                                   f"(cpu_ec={cpu_ec}, gpu_ec={gpu_ec}, coretemp={core})")
+            if not (cpu_ec and gpu_ec) and not ec_warned:
+                print("clevo-fancontrol: warning: EC temperature not readable "
+                      f"(cpu_ec={cpu_ec}, gpu_ec={gpu_ec}); relying on coretemp only", flush=True)
+                ec_warned = True
+            elif cpu_ec and gpu_ec:
+                ec_warned = False
             tmax = max(temps)
             target = max(MIN_DUTY, min(MAX_DUTY, curve_duty(tmax)))
             # fast up (safety), slow down (avoid fan hunting noise)
-            new_duty = target if target > duty else max(target, duty - 20)
-            if new_duty != duty or tick % 12 == 1:
+            new_duty = target if target > duty else max(target, duty - RAMP_DOWN)
+            # Write on every change, on the first tick (take over from the EC, whatever
+            # duty it runs now) and periodically, so the duty is re-applied if the EC
+            # ever drops it (suspend/resume, restart after a kill).
+            if new_duty != duty or tick == 1 or tick % REASSERT_TICKS == 0:
+                set_fans(new_duty)   # may raise: the log line is only printed on success
+                if new_duty != duty: tag = f"duty {duty}->{new_duty}"
+                elif tick == 1: tag = f"duty {new_duty} (takeover)"
+                else: tag = f"duty {new_duty} (reasserted)"
                 print(f"t={time.strftime('%H:%M:%S')} cpu_ec={cpu_ec} gpu_ec={gpu_ec} "
-                      f"coretemp={coretemp_pkg_c()} tmax={tmax} duty {duty}->{new_duty}", flush=True)
-            if new_duty != duty:
-                set_fans(new_duty); duty = new_duty
+                      f"coretemp={core} tmax={tmax} {tag}", flush=True)
+                duty = new_duty
             fails = 0
         except Exception as e:
             fails += 1
             print(f"clevo-fancontrol: error ({e}) fails={fails}", flush=True)
-            if fails >= 2:  # fail-safe: full speed
-                try: set_fans(MAX_DUTY); duty = MAX_DUTY
-                except Exception as e2: print(f"  fail-safe set failed: {e2}", flush=True)
+            if fails >= 2 and (duty != MAX_DUTY or fails % REASSERT_TICKS == 2):  # fail-safe: full speed
+                try:
+                    set_fans(MAX_DUTY); duty = MAX_DUTY
+                    print("clevo-fancontrol: fail-safe: fans set to full speed", flush=True)
+                except Exception as e2:
+                    if fails == 2 or fails % REASSERT_TICKS == 2:   # don't repeat this every tick
+                        print(f"clevo-fancontrol: fail-safe set failed ({e2})", flush=True)
         for _ in range(INTERVAL):
             if stop: break
             time.sleep(1)
