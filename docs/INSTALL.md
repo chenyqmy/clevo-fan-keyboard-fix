@@ -306,12 +306,12 @@ sudo rmmod clevo_acpi clevo_wmi uniwill_wmi tuxedo_io tuxedo_keyboard 2>/dev/nul
 **Q: 颜色红蓝反了？**
 固件内部是 BRG 字节序，驱动已做转换，用 `kbdcolor`/`multi_intensity` 写 RGB
 即可；只有直接裸调 ACPI `_DSM 0x67` 时才要记得蓝色在高字节（见
-docs/keyboard-notes.md 附录）。
+docs/reference.md §3）。
 
 **Q: 三区 RGB / 逐键 RGB 的机型能用吗？**
 驱动本身支持三区（`multi_index` 会有多组通道）和纯白机型，但本仓库只在单区
 RGB（背光类型字节 `0x06`）的 NH5x 机器上验证过。其他类型自行参考
-docs/keyboard-notes.md 的 ACPI 码表。
+docs/reference.md §3 的 ACPI 码表。
 
 **Q: Windows 下有影响吗？**
 本仓库只动 Linux 侧（内核模块 + systemd 服务 + /usr/local 下的几个文件），
@@ -319,5 +319,4 @@ docs/keyboard-notes.md 的 ACPI 码表。
 
 ---
 
-*更多原理与排查细节：[fan-fix-notes.md](fan-fix-notes.md)（风扇根因分析、EC 接口速查）、
-[keyboard-notes.md](keyboard-notes.md)（键盘 ACPI 码表、完整踩坑记录）。*
+*控制通道原理、EC 接口速查与 ACPI 码表：[reference.md](reference.md)。*

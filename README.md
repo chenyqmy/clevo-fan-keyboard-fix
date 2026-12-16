@@ -111,8 +111,7 @@ sudo clevo_fan_ctl auto                # hand all fans back to the EC (what stop
 │   └── clevo-fancontrol.service
 └── docs/
     ├── INSTALL.md                # detailed guide: install / tuning / uninstall / troubleshooting (in Chinese)
-    ├── fan-fix-notes.md          # full fan troubleshooting write-up (root cause, EC reference)
-    └── keyboard-notes.md         # full keyboard write-up (ACPI opcode reference, pitfalls)
+    └── reference.md              # distilled technical reference: EC interface, ACPI opcode table, known pitfalls
 ```
 
 ## How it works

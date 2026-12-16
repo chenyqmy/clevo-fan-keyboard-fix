@@ -101,8 +101,7 @@ sudo clevo_fan_ctl auto                # 全部风扇交还 EC（停服务时会
 │   └── clevo-fancontrol.service
 └── docs/
     ├── INSTALL.md                # 详细使用说明（安装/调参/卸载/排错）
-    ├── fan-fix-notes.md          # 风扇问题原始排查记录（根因分析、EC 接口速查）
-    └── keyboard-notes.md         # 键盘背光原始排查记录（ACPI 码表、踩坑记）
+    └── reference.md              # 精简技术参考（EC 接口、ACPI 码表、已知坑）
 ```
 
 ## 工作原理
